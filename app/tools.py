@@ -5,6 +5,7 @@
 """
 
 import json
+import random
 from functools import cache
 from pathlib import Path
 
@@ -126,3 +127,31 @@ def search_graph(query: str) -> str:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
     except APIError as e:
         return json.dumps({"error": api_error_message(e.code)}, ensure_ascii=False)
+
+
+def make_quiz(lecture: int | None = None, count: int = 3) -> str:
+    """用語集から確認クイズ用の用語と定義をランダムに選んで返す。
+
+    lecture を指定するとその回（1始まりの整数）の用語に絞る。省略時は全回から選ぶ。
+    count は出題数（1〜10、既定は3）。
+    """
+    if not 1 <= count <= 10:
+        return f"出題数 count は 1〜10 の範囲で指定してください（指定値: {count}）。"
+
+    glossary = load_glossary()
+    if lecture is not None:
+        candidates = [e for e in glossary if e["lecture"] == lecture]
+        if not candidates:
+            available = sorted({e["lecture"] for e in glossary})
+            return (
+                f"第{lecture}回の用語は登録されていません。"
+                f"指定できる回: {', '.join(str(n) for n in available)}"
+            )
+    else:
+        candidates = glossary
+
+    picked = random.sample(candidates, min(count, len(candidates)))
+    return json.dumps(
+        [{"term": e["term"], "lecture": e["lecture"], "definition": e["definition"]} for e in picked],
+        ensure_ascii=False,
+    )
