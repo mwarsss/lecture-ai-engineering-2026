@@ -19,6 +19,8 @@ from app.mcp_agent import (
 )
 
 GLOSSARY_TOOL = "glossary_search_glossary"  # 設定ファイルのサーバー名 "glossary" が前に付く
+SUMMARY_TOOL = "glossary_get_lecture_summary"
+QUIZ_TOOL = "glossary_make_quiz"
 
 
 def _glossary_only_config(tmp_path):
@@ -89,3 +91,32 @@ def test_config_mistakes_are_reported_in_words(tmp_path, text, expected):
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match=expected):
         read_config(path)
+
+
+def test_glossary_server_exposes_summary_and_quiz_tools(tmp_path):
+    model = TestModel(call_tools=[])
+    build_mcp_agent(_glossary_only_config(tmp_path)).run_sync("ツール一覧", model=model)
+
+    offered = {t.name for t in model.last_model_request_parameters.function_tools}
+    assert {GLOSSARY_TOOL, SUMMARY_TOOL, QUIZ_TOOL} <= offered
+
+
+def test_make_quiz_comes_back_through_mcp(tmp_path):
+    model = TestModel(call_tools=[QUIZ_TOOL])
+    result = build_mcp_agent(_glossary_only_config(tmp_path)).run_sync("クイズを出して", model=model)
+
+    assert [p.tool_name for p in _parts(result, ToolCallPart)] == [QUIZ_TOOL]
+    returns = _parts(result, ToolReturnPart)
+    assert returns and returns[0].tool_name == QUIZ_TOOL
+    assert str(returns[0].content).strip()
+    assert result.output
+
+
+def test_make_quiz_out_of_range_returns_clear_message():
+    from app.tools import make_quiz
+
+    bad_lecture = make_quiz(lecture=99, count=3)
+    assert "第99回" in bad_lecture and "指定できる回" in bad_lecture
+
+    bad_count = make_quiz(lecture=1, count=0)
+    assert "1〜10" in bad_count
