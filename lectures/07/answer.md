@@ -129,7 +129,7 @@ Bedrock の単価は、AWS Price List API（`aws pricing get-products --service-
 | A：ログのとおり（単発の短い質問） | 5 ／ 368 | 5×0.06e-6 ＋ 368×0.24e-6 ≒ $0.0000886 | **約 $1.77** |
 | B：会話を続ける（履歴を含め入力平均 1,000 と仮定） | 1,000 ／ 368 | $0.00006 ＋ $0.0000883 ≒ $0.000148 | **約 $2.97** |
 
-推論以外（無料利用枠を引く前。単価は各サービスの us-east-1 の料金ページの標準単価）：
+推論以外（無料利用枠を引く前。単価は各サービスの us-east-1 の標準単価の概算で、Bedrock と違い Price List API では確かめていない）：
 
 | サービス | 計算 | 月額 |
 |---|---|---|
@@ -142,8 +142,11 @@ Bedrock の単価は、AWS Price List API（`aws pricing get-products --service-
 
 合計は **約 $2.3〜$4／月**（ケース A〜B、無料枠を引く前）で、主な費用は推論と Lambda の実行時間。Lambda の実行時間の大半は Bedrock の応答待ちなので、出力トークン数が増えると推論費用と Lambda 費用の両方が増える。講義のクイズ 5 のように、上位のモデルに変えると単価が数十倍になるので、モデル選びが月額にいちばん効く。
 - AI ツールを使った箇所と、自分で確かめた範囲：
-  - AI（Claude Code）を使った箇所：WSL への Terraform・AWS CLI の導入、`terraform plan`・`apply` などのコマンドの実行、ログの集計（バージョンごとの回数・中央値）、発展1の `index.py`・`lambda.tf` の書き換え、`answer.md` の下書き。
-  - 自分で行い、確かめた範囲：AWS アクセスポータルの初回ログインと `aws configure sso`／`aws sso login` の許可、画面からのログイン（仮パスワード→新しいパスワード）と質問の送信、毎回の apply の前に AI が示した plan の件数と変わるリソースを読んで承認したこと（基礎・実装・発展1・発展2-1 のすべての apply）、カナリアの結果を見て切り替えると判断したこと。
+  - AI（Claude Code）が行ったこと：WSL への Terraform・AWS CLI の導入、`terraform plan`・`apply`・`aws` のすべてのコマンドの実行、ログの集計（バージョンごとの回数・中央値）、発展1の `index.py`・`lambda.tf` の書き換え、`answer.md` の下書き。このセッションは、コマンドを自動で承認する設定だった。
+  - 自分で行ったこと：AWS アクセスポータルの初回ログイン、`aws configure sso` と `aws sso login` のブラウザでの許可、画面からのログイン（仮パスワード→新しいパスワード）と質問の送信。
+  - 承認の仕方：apply の前に、AI が plan の件数と変わるリソースを要約して示し、私が段階ごとに承認した（基礎、実装の変更、発展1 の変更、エイリアス化とカナリア、切り替え）。実装と発展1 の「元に戻す」apply と、2-1 の切り戻し・ずれの解消は、「変更のちょうど逆の plan であること」を条件に先にまとめて承認し、AI が予想した件数と一致することを確かめてから適用した。plan そのものの全文を毎回自分で読んだわけではない。
+  - 判断：カナリアの基準は AI の提案を読んで採用し、カナリアの結果の表を見て、切り替えると自分で判断した。
+  - 2-1 は本来「自分で」行う段階だが、今回は AI にコマンドを実行させ、人は判断と承認を行う形になった。この点で、2-2 との違いは「承認の回数と、自動承認かどうか」だけになってしまったので、2-2 は確認を求める設定の別のセッションで、承認を 3 か所に限って行う。
 - 気づき・疑問：
   - plan を読む習慣の効果：apply の前に、毎回 problem.md に書かれた件数（36 add、1 change、3/3/2 など）と照らしてから適用したので、想定外の削除や置き換えがないことを数字で確かめられた。実装・発展1 の戻しでは、plan が変更の「ちょうど逆」になっていることで、戻し忘れがないことも確かめられた。
   - 料金の大きさを決めるのは、インフラよりモデルと出力の長さだった。トークン単価が安いモデルでも、回答が長くなると差が小さくなる（実装の Nova Micro）。
@@ -172,7 +175,7 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 | 入力／出力トークン | 12／60、12／51 | 12／79、12／80 |
 | 実行時間（`REPORT` の Duration） | 927 ms、924 ms | 6,038 ms（コールドスタート＋共有 Bedrock への切り替え）、729 ms |
 | `stopReason` | end_turn | end_turn |
-| 1 回あたりの推論費用（入力 Lite $0.06・Micro $0.035／100 万） | 約 $0.000014 | 約 $0.000012 |
+| 1 回あたりの推論費用（Price List API で確認：入力 Lite $0.06・Micro $0.035、出力 Lite $0.24・Micro $0.14／100 万） | 約 $0.000014 | 約 $0.000012 |
 
   - 変更前（Lite）の回答の例：「AWS Bedrock is a managed service that offers a foundation for building, deploying, and scaling generative AI applications. It provides pre-trained foundation mo…」
   - 変更後（Micro）の回答の例：「AWS Bedrock is a service offered by Amazon Web Services (AWS) that provides a foundation for building, deploying, and scaling generative AI applications. It off…」
@@ -206,7 +209,7 @@ Plan: 0 to add, 1 to change, 0 to destroy.
   - 確認：plan の表示にも、apply 後の `terraform state pull` にも、キーの文字列が 0 件であることを `grep` で確かめた。
   - plan：`Plan: 1 to add, 1 to change, 0 to destroy.`（`aws_iam_role_policy.chat_lambda_gemini_secret` の作成、`aws_lambda_function.chat` の `source_code_hash`・`GEMINI_SECRET_ARN` の追加・`MODEL_ID` の変更）
 - 観測した失敗と、その原因・修正の根拠：
-  - **回答が 2 つの `parts` に分かれて返り、`parts[0]` だけでは回答が途中で切れる**：最小の `curl` の応答で、本文が `parts[0]`（「…It allows developers to easily build and」で終わる）と `parts[1]`（「 scale generative AI applications…」から始まり、`thoughtSignature` が付く）に分かれていた。problem.md の表のとおり `candidates[0].content.parts[0].text` だけを取ると、文の途中で切れた回答が画面に出る。Gemini 3 系は思考の署名（`thoughtSignature`）を parts に付けるため、本文が複数の parts に分かれることがある。修正：`thought: true` の parts（思考そのもの）を除き、残りの parts の `text` をすべてつなげた。Lambda のログでも `"parts": 2` の応答が 2 回あり、画面に返した回答は最後まで切れていなかった。
+  - **回答が 2 つの `parts` に分かれて返り、`parts[0]` だけでは回答が途中で切れる**：最小の `curl` の応答で、本文が `parts[0]`（「…It allows developers to easily build and」で終わる）と `parts[1]`（「 scale generative AI applications…」から始まり、`thoughtSignature` が付く）に分かれていた。problem.md の表のとおり `candidates[0].content.parts[0].text` だけを取ると、文の途中で切れた回答が画面に出る。後ろの part に思考の署名（`thoughtSignature`）が付いていたので、Gemini 3 系が思考の署名を付ける位置で本文を分けて返すことがあるためと考えられる（仕様として確かめたわけではない）。修正：`thought: true` の parts（思考そのもの）を除き、残りの parts の `text` をすべてつなげた。Lambda のログでも `"parts": 2` の応答が 2 回あり、画面に返した回答は最後まで切れていなかった。
   - **失敗時に原因が見えない問題への備え**：`urllib` は 4xx/5xx で `HTTPError` を出すので、ステータスコードと応答本文（先頭 500 文字）を `Error:` の行としてログに書くようにした（キーはヘッダーにあり、本文には出ない）。400（JSON の形の誤り）・403（キー）・404（モデル名）・429（無料枠のレート制限）を、problem.md の切り分け表と照らせるようにするため。今回の試行では 429 などは起きなかった。
   - **待ち時間**：API Gateway は 29 秒で打ち切るので、`urlopen(timeout=25)` でこちらが先に止めて 500 とログを残すようにした。
 - 動作の結果（Lambda のログなど。回答本文は途中で省略）：同じ質問を 2 回と、会話の履歴付きの質問を 1 回送り、すべて 200 で回答が返った。履歴付きの質問（`Then what is Lambda? One sentence.`）にも文脈どおりに答え、役割の変換が正しいことを確かめた。
@@ -268,7 +271,7 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 Plan: 0 to add, 1 to change, 0 to destroy.
 ```
 
-  **コードを実物に合わせた**（`terraform.tfvars` を `stable_version = "2"` に書き換え、`terraform plan` が `No changes.` になることを確認）。理由：緊急時に CLI で変えたのは、その時点で正しいと判断した状態なので、コードのほうを直さないと、次に誰かが別の変更で `terraform apply` したときに、緊急の対応が気づかれないまま元に戻ってしまう。CLI の変更は速い（1.9 秒）が、そのままにすると「コードが正しい状態を表している」という IaC の前提が崩れるので、変えたらすぐにコードへ反映するところまでを手順にするべきだと考えた。最終的な状態はバージョン 2（Green、切り替えの判断どおり）で、`live` を 5 回呼んで 5 回ともバージョン 2 を確かめた。
+  **コードを実物に合わせた**（`terraform.tfvars` を `stable_version = "2"` に書き換え、`terraform plan` が `No changes.` になることを確認）。理由：緊急時に CLI で変えたのは、その時点で正しいと判断した状態なので、コードのほうを直さないと、次に誰かが別の変更で `terraform apply` したときに、緊急の対応が気づかれないまま元に戻ってしまう。CLI の変更は速い（1.9 秒）が、そのままにすると「コードが正しい状態を表している」という IaC の前提が崩れるので、変えたらすぐにコードへ反映するところまでを手順にするべきだと考えた。ただし `stable_version` を書いた `terraform.tfvars` は `.gitignore` で Git に入らないので、この「そろえた」状態は自分の PC の中にしかない。problem.md の「Codespace を作り直したとき」の手順で `terraform.tfvars.example` から作り直すと `stable_version` が消え（null＝最新のバージョン）、気づかないうちに指す先が変わりうる。チームで運用するなら、秘密でない `stable_version` や `canary_weight` は Git に入れるファイル（例：`deploy.auto.tfvars`）に分け、変更をレビューできるようにするべきだと考えた。最終的な状態はバージョン 2（Green、切り替えの判断どおり）で、`live` を 5 回呼んで 5 回ともバージョン 2 を確かめた。
 - 2-2 使った AI と、指示（貼り付け）：（未実施。2-2 は、確認なしで実行する設定を使わないことが条件なので、2-1 で使った AI のセッション（コマンドの自動承認の設定）とは別に、確認を求める設定の Claude Code で行う予定）
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
