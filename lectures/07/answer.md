@@ -79,7 +79,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：実装（発展へ進行中）
+- どこまで進んだか：発展1（発展2へ進行中）
 - やったこと：
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
@@ -173,12 +173,45 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：A（外部の LLM API）の Gemini API、モデルは `gemini-3.5-flash-lite`（`terraform.tfvars` の `model_id` で渡す）。コードは commit `e417741` で加え、記録のあと commit `3ab7d04`（revert）で元に戻した。
 - API の仕様（認証・リクエストとレスポンスの形）：
+
+| 項目 | Bedrock（Nova、元のコード） | Gemini API（発展1） |
+|---|---|---|
+| 呼び出し先 | `bedrock_client.invoke_model(modelId=...)` | `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`（`urllib.request`、追加パッケージなし） |
+| 認証 | Lambda の実行ロール（IAM） | ヘッダー `x-goog-api-key`（キーは Secrets Manager から読む） |
+| 会話の履歴 | `messages`、役割 `user`・`assistant` | `contents`、役割 `user`・`model`（送るときだけ `assistant`→`model` に変換） |
+| 本文 | `"content": [{"text": ...}]` | `"parts": [{"text": ...}]` |
+| 生成の設定 | `inferenceConfig`（`maxTokens: 512`・`temperature: 0.7`・`topP: 0.9`） | `generationConfig`（`maxOutputTokens: 512`・`temperature: 0.7`・`topP: 0.9`、同じ値にそろえた） |
+| 回答 | `output.message.content[0].text` | `candidates[0].content.parts[*].text` をつなげたもの（下の失敗を参照） |
+| トークン数 | `usage`（`inputTokens`・`outputTokens`） | `usageMetadata`（`promptTokenCount`・`candidatesTokenCount`） |
+| 終了理由 | `stopReason` | `finishReason` |
+
+  まず `curl` で最小の 1 リクエストを送り（キーはヘッダーのファイルから `-H @file` で渡し、コマンドラインに出さない）、HTTP 200・`promptTokenCount: 13`・`candidatesTokenCount: 61` を確認してから `index.py` を書き換えた。
 - API キーの渡し方：
+  1. `aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string file://<権限600のファイル>` で、Terraform を通さずに保存した（`--secret-string "$GEMINI_API_KEY"` だとキーがコマンドの引数に出るため、ファイルから渡した）。
+  2. `lambda.tf` に `data "aws_secretsmanager_secret"`（名前から ARN だけを読む）、このシークレットだけを `Resource` にした `secretsmanager:GetSecretValue` の `aws_iam_role_policy.chat_lambda_gemini_secret`、Lambda の環境変数 `GEMINI_SECRET_ARN` を加えた。
+  3. `index.py` は `boto3.client("secretsmanager").get_secret_value(...)` で読み、`bedrock_client` と同じくグローバル変数に入れて、2 回目以降は読まない。
+  - 確認：plan の表示にも、apply 後の `terraform state pull` にも、キーの文字列が 0 件であることを `grep` で確かめた。
+  - plan：`Plan: 1 to add, 1 to change, 0 to destroy.`（`aws_iam_role_policy.chat_lambda_gemini_secret` の作成、`aws_lambda_function.chat` の `source_code_hash`・`GEMINI_SECRET_ARN` の追加・`MODEL_ID` の変更）
 - 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - **回答が 2 つの `parts` に分かれて返り、`parts[0]` だけでは回答が途中で切れる**：最小の `curl` の応答で、本文が `parts[0]`（「…It allows developers to easily build and」で終わる）と `parts[1]`（「 scale generative AI applications…」から始まり、`thoughtSignature` が付く）に分かれていた。problem.md の表のとおり `candidates[0].content.parts[0].text` だけを取ると、文の途中で切れた回答が画面に出る。Gemini 3 系は思考の署名（`thoughtSignature`）を parts に付けるため、本文が複数の parts に分かれることがある。修正：`thought: true` の parts（思考そのもの）を除き、残りの parts の `text` をすべてつなげた。Lambda のログでも `"parts": 2` の応答が 2 回あり、画面に返した回答は最後まで切れていなかった。
+  - **失敗時に原因が見えない問題への備え**：`urllib` は 4xx/5xx で `HTTPError` を出すので、ステータスコードと応答本文（先頭 500 文字）を `Error:` の行としてログに書くようにした（キーはヘッダーにあり、本文には出ない）。400（JSON の形の誤り）・403（キー）・404（モデル名）・429（無料枠のレート制限）を、problem.md の切り分け表と照らせるようにするため。今回の試行では 429 などは起きなかった。
+  - **待ち時間**：API Gateway は 29 秒で打ち切るので、`urlopen(timeout=25)` でこちらが先に止めて 500 とログを残すようにした。
+- 動作の結果（Lambda のログなど。回答本文は途中で省略）：同じ質問を 2 回と、会話の履歴付きの質問を 1 回送り、すべて 200 で回答が返った。履歴付きの質問（`Then what is Lambda? One sentence.`）にも文脈どおりに答え、役割の変換が正しいことを確かめた。
+
+```text
+2026-12-04T00:21:20.320000+00:00 2026/12/04/[$LATEST]cecb52ac... Using model: gemini-3.5-flash-lite
+2026-12-04T00:21:23.229000+00:00 2026/12/04/[$LATEST]cecb52ac... Gemini response: {"finishReason": "STOP", "parts": 2, "usageMetadata": {"promptTokenCount": 13, "candidatesTokenCount": 66, "totalTokenCount": 79, ...}, "text": "AWS Bedrock is a fully managed service that provides access to high-performing f…"}
+2026-12-04T00:21:23.241000+00:00 2026/12/04/[$LATEST]cecb52ac... REPORT ... Duration: 4837.41 ms	Billed Duration: 5210 ms	Memory Size: 128 MB	Max Memory Used: 92 MB	Init Duration: 372.48 ms
+2026-12-04T00:21:26.169000+00:00 2026/12/04/[$LATEST]cecb52ac... Gemini response: {"finishReason": "STOP", "parts": 2, "usageMetadata": {"promptTokenCount": 13, "candidatesTokenCount": 71, ...}, ...}
+2026-12-04T00:21:26.170000+00:00 2026/12/04/[$LATEST]cecb52ac... REPORT ... Duration: 986.49 ms	Billed Duration: 987 ms
+2026-12-04T00:21:29.071000+00:00 2026/12/04/[$LATEST]cecb52ac... Gemini response: {"finishReason": "STOP", "parts": 1, "usageMetadata": {"promptTokenCount": 24, "candidatesTokenCount": 17, ...}, "text": "AWS Lambda is a serverless compute service that lets you run code without managi…"}
+2026-12-04T00:21:29.080000+00:00 2026/12/04/[$LATEST]cecb52ac... REPORT ... Duration: 684.47 ms	Billed Duration: 685 ms
+```
+
+  1 回目の 4.8 秒は、コールドスタートに加えて Secrets Manager からのキーの読み出しを含む。2 回目以降（キーを使い回す）は 0.7〜1.0 秒で、Nova Lite（約 0.9 秒）と同じくらいだった。
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf` と `terraform.tfvars` の `model_id` の手での書き直しのあと、plan が `Plan: 0 to add, 1 to change, 1 to destroy.`（Secrets Manager の権限の削除と、`aws_lambda_function.chat` の `source_code_hash` が元の値 `brxEaw…` に戻り、`GEMINI_SECRET_ARN` が消え、`MODEL_ID` が `us.amazon.nova-lite-v1:0` に戻る）であることを確かめて適用した。`Apply complete! Resources: 0 added, 1 changed, 1 destroyed.` のあと、ログは `Using model: us.amazon.nova-lite-v1:0`、`terraform plan -detailed-exitcode` は 0（`No changes.`）。シークレット `simplechat/gemini-api-key` は Terraform の管理外なので残っており、片付けのときに `delete-secret` で消す。
 
 ### 発展2 の記録
 
