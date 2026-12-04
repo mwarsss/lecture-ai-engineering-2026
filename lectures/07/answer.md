@@ -79,7 +79,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎（実装・発展へ進行中）
+- どこまで進んだか：実装（発展へ進行中）
 - やったこと：
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
@@ -143,10 +143,31 @@ Bedrock の単価は、AWS Price List API（`aws pricing get-products --service-
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` → `us.amazon.nova-micro-v1:0` に変えた（1 か所だけ）。月額試算で推論がいちばん大きな費用だったので、より安いテキスト専用のモデルにして、回答の質・速度・費用がどう変わるかを確かめるため。Nova Micro は共有の Bedrock でも使えるモデルで、Converse API の形式も Nova Lite と同じなので、`index.py` を変えずに切り替えられる（Price List API で確認した出力単価：Lite $0.24 → Micro $0.14／100 万トークン）。
+- plan の差分（最後の行と、変わるリソース）：`Plan: 0 to add, 1 to change, 0 to destroy.` 変わるのは `aws_lambda_function.chat`（update in-place）の環境変数だけで、出力の `model_id` も変わる。
+
+```text
+  # aws_lambda_function.chat will be updated in-place
+      ~ environment {
+          ~ variables = {
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+Plan: 0 to add, 1 to change, 0 to destroy.
+  ~ model_id                   = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+```
+- 変更の前後の結果（同じ質問での違い）：同じ質問 `What is AWS Bedrock? Answer in 3 sentences.` を、`aws lambda invoke` で Lambda に直接 2 回ずつ送った（画面・API Gateway を通さず、入力をそろえるため）。
+
+| | Nova Lite（変更前） | Nova Micro（変更後） |
+|---|---|---|
+| 入力／出力トークン | 12／60、12／51 | 12／79、12／80 |
+| 実行時間（`REPORT` の Duration） | 927 ms、924 ms | 6,038 ms（コールドスタート＋共有 Bedrock への切り替え）、729 ms |
+| `stopReason` | end_turn | end_turn |
+| 1 回あたりの推論費用（入力 Lite $0.06・Micro $0.035／100 万） | 約 $0.000014 | 約 $0.000012 |
+
+  - 変更前（Lite）の回答の例：「AWS Bedrock is a managed service that offers a foundation for building, deploying, and scaling generative AI applications. It provides pre-trained foundation mo…」
+  - 変更後（Micro）の回答の例：「AWS Bedrock is a service offered by Amazon Web Services (AWS) that provides a foundation for building, deploying, and scaling generative AI applications. It off…」
+  - どちらも 3 文で、内容も正しかった。Micro のほうが 1 文が長く、出力トークンが約 1.4 倍になったため、単価は約 4 割安いのに、1 回あたりの費用の差は小さかった。温まった状態（2 回目）の応答は Micro のほうが速かった（729 ms 対 約 925 ms）。
+  - 変更後の 1 回目は、Lambda の設定変更で実行環境が作り直され（`Init Duration` 347 ms）、さらに自分のアカウントの Bedrock で `ThrottlingException` を受けてから共有のロールに切り替える処理（ログの `Switching` の行）が入ったため、6 秒かかった。設定を変えた直後の 1 回目は遅くなるので、比べるときはコールドスタートの行を除く必要がある。
+- 戻し方と、戻した結果：`terraform.tfvars` は Git に入っていないので、`git restore` ではなく、`model_id` の行を手で `us.amazon.nova-lite-v1:0` に書き直した。`terraform plan -out=day7.tfplan` が逆向きの差分（`"us.amazon.nova-micro-v1:0" -> "us.amazon.nova-lite-v1:0"`、`Plan: 0 to add, 1 to change, 0 to destroy.`）だけであることを確かめてから適用し、`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.` となった。同じ質問を送ってログが `Using model: us.amazon.nova-lite-v1:0` に戻ったこと、`terraform plan -detailed-exitcode` が 0（`No changes.`）であることを確かめた。
 
 ### 発展1 の記録
 
