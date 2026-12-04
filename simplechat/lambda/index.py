@@ -1,8 +1,6 @@
 # lambda/index.py
 import json
 import os
-import urllib.error
-import urllib.request
 import boto3
 import re  # 正規表現モジュールをインポート
 from datetime import datetime, timedelta, timezone
@@ -85,74 +83,6 @@ def invoke_bedrock(**kwargs):
             print("Switching to the shared Bedrock role (temporary, for lecture 7):", SHARED_BEDROCK_ROLE_ARN)
             use_shared_bedrock = True
     return get_shared_bedrock_client().invoke_model(**kwargs)
-
-# ------------------------------------------------------------
-# 宿題・発展1：Gemini API に接続する
-# MODEL_ID が "gemini" で始まるときだけ、Bedrock の代わりに Gemini API を呼ぶ。
-# API キーは Secrets Manager から読み出す（コード・Git・Terraform の state には置かない）。
-# ------------------------------------------------------------
-GEMINI_SECRET_ARN = os.environ.get("GEMINI_SECRET_ARN", "")
-GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-GEMINI_TIMEOUT_SECONDS = 25   # API Gateway の上限 29 秒より前に、こちらで打ち切る
-gemini_api_key = None         # bedrock_client と同じく、一度読んだら使い回す
-
-
-def use_gemini():
-    return MODEL_ID.startswith("gemini")
-
-
-def get_gemini_api_key():
-    global gemini_api_key
-    if gemini_api_key is None:
-        if not GEMINI_SECRET_ARN:
-            raise Exception("GEMINI_SECRET_ARN is not set")
-        secrets = boto3.client("secretsmanager", region_name=bedrock_region)
-        gemini_api_key = secrets.get_secret_value(SecretId=GEMINI_SECRET_ARN)["SecretString"].strip()
-    return gemini_api_key
-
-
-def invoke_gemini(messages):
-    # 画面とやりとりする履歴の役割は assistant のまま。Gemini に送るときだけ model に変える
-    contents = [
-        {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
-        for m in messages
-    ]
-    payload = {
-        "contents": contents,
-        "generationConfig": {"maxOutputTokens": 512, "temperature": 0.7, "topP": 0.9},
-    }
-    request = urllib.request.Request(
-        GEMINI_ENDPOINT.format(model=MODEL_ID),
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": get_gemini_api_key()},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT_SECONDS) as response:
-            body = json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        # 本文には原因（400 の項目名、429 の制限など）が入る。キーはヘッダーにあるので本文には出ない
-        detail = error.read().decode("utf-8", "replace")[:500]
-        raise Exception(f"Gemini API HTTP {error.code}: {detail}")
-
-    candidates = body.get("candidates") or []
-    if not candidates:
-        raise Exception(f"No candidates from Gemini: {json.dumps(body.get('promptFeedback', {}))}")
-    candidate = candidates[0]
-    # 回答が複数の parts に分かれて返ることがあるので、parts[0] だけでなく全部をつなげる
-    # （thought が true の parts は、モデルの思考なので除く）
-    parts = candidate.get("content", {}).get("parts", [])
-    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-    print("Gemini response:", json.dumps({
-        "finishReason": candidate.get("finishReason"),
-        "parts": len(parts),
-        "usageMetadata": body.get("usageMetadata"),
-        "text": text,
-    }, ensure_ascii=False))
-    if not text:
-        raise Exception(f"Empty response from Gemini (finishReason={candidate.get('finishReason')})")
-    return text
-
 
 # 1 回のリクエストで受け付ける量の上限（Bedrock の料金が増えすぎないようにする）
 MAX_MESSAGE_CHARS = 4000     # 1 つのメッセージの文字数
@@ -242,15 +172,6 @@ def lambda_handler(event, context):
             "role": "user",
             "content": message
         })
-
-        if use_gemini():
-            assistant_response = invoke_gemini(messages)
-            messages.append({"role": "assistant", "content": assistant_response})
-            return make_response(200, {
-                "success": True,
-                "response": assistant_response,
-                "conversationHistory": messages
-            })
 
         # Nova Liteモデル用のリクエストペイロードを構築
         # 会話履歴を含める
