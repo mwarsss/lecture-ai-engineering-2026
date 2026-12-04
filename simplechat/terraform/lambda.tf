@@ -48,6 +48,26 @@ data "aws_iam_policy_document" "chat_lambda_bedrock" {
   }
 }
 
+# 宿題・発展1：Gemini API のキーを入れたシークレット（AWS CLI で作成済み）を名前から探す。
+# ARN などの情報だけを読み、キーの値は state に入らない
+data "aws_secretsmanager_secret" "gemini_api_key" {
+  name = "simplechat/gemini-api-key"
+}
+
+# このシークレットだけを読める権限
+resource "aws_iam_role_policy" "chat_lambda_gemini_secret" {
+  name = "gemini-secret-read"
+  role = aws_iam_role.chat_lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = data.aws_secretsmanager_secret.gemini_api_key.arn
+    }]
+  })
+}
+
 resource "aws_iam_role_policy" "chat_lambda_bedrock" {
   name   = "bedrock-invoke"
   role   = aws_iam_role.chat_lambda.id
@@ -85,12 +105,14 @@ resource "aws_lambda_function" "chat" {
     variables = {
       MODEL_ID                = var.model_id
       SHARED_BEDROCK_ROLE_ARN = var.shared_bedrock_role_arn
+      GEMINI_SECRET_ARN       = data.aws_secretsmanager_secret.gemini_api_key.arn
     }
   }
 
   depends_on = [
     aws_iam_role_policy_attachment.chat_lambda_basic,
     aws_iam_role_policy.chat_lambda_bedrock,
+    aws_iam_role_policy.chat_lambda_gemini_secret,
     aws_cloudwatch_log_group.chat_lambda,
   ]
 }
