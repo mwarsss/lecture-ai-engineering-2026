@@ -79,8 +79,13 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展1（発展2へ進行中）
+- どこまで進んだか：発展2（2-1 まで。2-2 は未実施）
 - やったこと：
+  - 基礎：演習のデプロイを完了し、動作・公開範囲・構成・月額試算を記録した（下）。
+  - 実装：モデルを Nova Lite → Nova Micro に変え、同じ質問で比べてから元に戻した。
+  - 発展1：Lambda から Gemini API（`gemini-3.5-flash-lite`）を呼ぶようにし、API キーは Secrets Manager から読んだ。回答が複数の `parts` に分かれる失敗を見つけて直した。記録のあと元に戻した。
+  - 発展2-1：Lambda のエイリアス `live` 経由の構成にし、Nova Micro の Green に 10% を流して、先に決めた基準で切り替え、Terraform と AWS CLI の 2 通りで切り戻した。
+  - 実行環境：Codespaces ではなく、自分の PC の WSL（Ubuntu）で、Terraform と AWS CLI を入れて行った。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
 #### 動作（2026-12-04 のログ）
@@ -137,7 +142,13 @@ Bedrock の単価は、AWS Price List API（`aws pricing get-products --service-
 
 合計は **約 $2.3〜$4／月**（ケース A〜B、無料枠を引く前）で、主な費用は推論と Lambda の実行時間。Lambda の実行時間の大半は Bedrock の応答待ちなので、出力トークン数が増えると推論費用と Lambda 費用の両方が増える。講義のクイズ 5 のように、上位のモデルに変えると単価が数十倍になるので、モデル選びが月額にいちばん効く。
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - AI（Claude Code）を使った箇所：WSL への Terraform・AWS CLI の導入、`terraform plan`・`apply` などのコマンドの実行、ログの集計（バージョンごとの回数・中央値）、発展1の `index.py`・`lambda.tf` の書き換え、`answer.md` の下書き。
+  - 自分で行い、確かめた範囲：AWS アクセスポータルの初回ログインと `aws configure sso`／`aws sso login` の許可、画面からのログイン（仮パスワード→新しいパスワード）と質問の送信、毎回の apply の前に AI が示した plan の件数と変わるリソースを読んで承認したこと（基礎・実装・発展1・発展2-1 のすべての apply）、カナリアの結果を見て切り替えると判断したこと。
 - 気づき・疑問：
+  - plan を読む習慣の効果：apply の前に、毎回 problem.md に書かれた件数（36 add、1 change、3/3/2 など）と照らしてから適用したので、想定外の削除や置き換えがないことを数字で確かめられた。実装・発展1 の戻しでは、plan が変更の「ちょうど逆」になっていることで、戻し忘れがないことも確かめられた。
+  - 料金の大きさを決めるのは、インフラよりモデルと出力の長さだった。トークン単価が安いモデルでも、回答が長くなると差が小さくなる（実装の Nova Micro）。
+  - 問題文の手順どおりに作っても失敗する例があった（発展1 の `parts[0]`）。実際の API の応答を、先に `curl` で丸ごと見ることが大事だと分かった。
+  - 疑問：カナリアで 10% にすると、少ない呼び出しでは Green の件数がばらつく（30 回で 1 件）。利用者が少ないアプリでは、割合ではなく、決めた質問のセットを Green に直接送るほうが判断しやすいのではないか。
 
 ### 実装 の記録
 
@@ -222,13 +233,43 @@ Plan: 0 to add, 1 to change, 0 to destroy.
   2. Green の応答時間（`REPORT` の Duration。コールドスタートの行は除く）の中央値が、Blue の 2 倍を超えない
   3. Green の回答が質問に沿っていて、途中で切れていない（ログの `stopReason` が `end_turn`）
   - Green の件数が 3 件未満なら判断せず、もう 30 回呼び出してから判断する。1〜3 のどれかを満たさなければ切り戻す。
-- 2-1 Green の変更：
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変えただけ（1 か所）。Blue はバージョン 1（Nova Lite）、Green はバージョン 2（Nova Micro）。
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
-- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
-- 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
-- 2-2 使った AI と、指示（貼り付け）：
+
+| 段階 | plan の最後の行 | 変わるリソース |
+|---|---|---|
+| エイリアス化 | `Plan: 3 to add, 3 to change, 2 to destroy.` | `aws_lambda_alias.live` の作成、`aws_lambda_permission.api_gateway`（`qualifier = "live"` で置き換え）と `aws_api_gateway_deployment.chatbot` の置き換え、`aws_api_gateway_integration.chat_post` の `uri`・`aws_api_gateway_stage.prod`・`aws_lambda_function.chat` の `publish = false -> true` の更新 |
+| カナリア（10%） | `Plan: 0 to add, 2 to change, 0 to destroy.` | `aws_lambda_function.chat`（`MODEL_ID` と新しいバージョン）、`aws_lambda_alias.live` に `routing_config` を追加 |
+| 切り替え | `Plan: 0 to add, 1 to change, 0 to destroy.` | `aws_lambda_alias.live` の `function_version = "1" -> "2"`、`routing_config` の削除 |
+| 切り戻し | `Plan: 0 to add, 1 to change, 0 to destroy.` | `aws_lambda_alias.live` の `function_version = "2" -> "1"` |
+
+  エイリアス化のあと、最初のバージョンが `1` であることを `terraform output chat_lambda_latest_version` で確かめ、`live` を 3 回呼んで `ExecutedVersion` が `1`、ログインなしの API が 401 のままであることを確かめた。
+- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：1 回目の 30 回では Green が 1 回だけだったため、基準どおり判断せずにもう 30 回呼んだ。合計 60 回の結果（ログは `aws logs tail ... --filter-pattern '?"Using model" ?"Bedrock response" ?REPORT ?Error ?Switching'` を、ログストリーム名の `[1]`・`[2]` で集計）：
+
+| | Blue（バージョン 1、Nova Lite） | Green（バージョン 2、Nova Micro） | 基準 | 判定 |
+|---|---|---|---|---|
+| 回数 | 55 回（92%） | 5 回（8%） | Green 3 件以上 | ✅ |
+| エラー | 0 | 0 | 0 件 | ✅ |
+| 応答時間の中央値（コールドスタートを除く） | 646 ms（420〜1,773） | 489 ms（405〜528） | Blue の 2 倍以下 | ✅（0.76 倍） |
+| コールドスタート（`Init Duration` のある行） | 6,320 ms | 6,094 ms | 比較から除く | — |
+| 出力トークンの中央値 | 52（31〜218） | 32（31〜52） | — | — |
+| `stopReason` | `end_turn` のみ | `end_turn` のみ | 途中で切れない | ✅ |
+| 回答の中身（`Hello` への応答） | あいさつと、手伝えることの案内 | ほぼ同じ内容 | 質問に沿う | ✅ |
+
+  - `Using model:` の行で、バージョン 1 は `us.amazon.nova-lite-v1:0`、バージョン 2 は `us.amazon.nova-micro-v1:0` を使っていることを確かめた。
+  - 各バージョンの最初の呼び出しが 6 秒前後かかったのは、コールドスタートに加えて、自分のアカウントの Bedrock で `ThrottlingException` を受けてから共有のロールに切り替える処理（`Switching` の行）が、実行環境ごとに 1 回入るため。
+- 2-1 切り替えたか、切り戻したか、その理由：**切り替えた**。決めておいた 3 つの基準をすべて満たした（エラー 0、応答時間 0.76 倍、すべて `end_turn` で内容も沿っていた）。ただし Green は 5 件だけで、質問も `Hello` という簡単なものだったので、難しい質問での回答の質までは確かめられていない。実際の運用なら、割合を上げるか、代表的な質問のセットで追加の確認をしてから全体を切り替える。切り替えのあと `live` を 30 回呼び、30 回ともバージョン 2 が答えたことを確かめた。
+- 2-1 切り戻しにかかった時間：`stable_version = "1"` に戻して plan と apply を行い、**34.6 秒**（plan 18.8 秒＋apply 15.8 秒）。古いバージョン 1 は残っているので、作り直しは不要だった。直後に 10 回呼び、10 回ともバージョン 1 が答えた。AWS CLI の `update-alias` だけなら **1.9 秒** だった（下）。
+- 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：`aws lambda update-alias --function-name simplechat-chat --name live --function-version 2` のあとの `terraform plan` は、実物とコードのずれを次のように示した。
+
+```text
+  # aws_lambda_alias.live will be updated in-place
+      ~ function_version = "2" -> "1"
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+  **コードを実物に合わせた**（`terraform.tfvars` を `stable_version = "2"` に書き換え、`terraform plan` が `No changes.` になることを確認）。理由：緊急時に CLI で変えたのは、その時点で正しいと判断した状態なので、コードのほうを直さないと、次に誰かが別の変更で `terraform apply` したときに、緊急の対応が気づかれないまま元に戻ってしまう。CLI の変更は速い（1.9 秒）が、そのままにすると「コードが正しい状態を表している」という IaC の前提が崩れるので、変えたらすぐにコードへ反映するところまでを手順にするべきだと考えた。最終的な状態はバージョン 2（Green、切り替えの判断どおり）で、`live` を 5 回呼んで 5 回ともバージョン 2 を確かめた。
+- 2-2 使った AI と、指示（貼り付け）：（未実施。2-2 は、確認なしで実行する設定を使わないことが条件なので、2-1 で使った AI のセッション（コマンドの自動承認の設定）とは別に、確認を求める設定の Claude Code で行う予定）
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
 - 2-2 ③ 切り替えの報告と、自分の判断：
@@ -239,6 +280,6 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：済 / 後で行う（予定の時期：　　）
+- 片付けの状況：後で行う（予定の時期：発展2-2 を終えたあと、宿題の提出期限まで。`terraform destroy`、`delete-state-bucket.sh`、Secrets Manager の `simplechat/gemini-api-key` の削除の 3 つを行う）
 - `terraform destroy` の最後の行：
 - state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
