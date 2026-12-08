@@ -34,7 +34,13 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+# 出典1つ分の「第N回・PDF p.51, p.52」。回と、その後に続くページの並び全体を取り出す
+CITED_PAGES = re.compile(
+    r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*"
+    r"(p\.?\s*\d+(?:\s*[-–〜~]\s*\d+)?(?:\s*[,、，・]\s*(?:PDF\s*)?p\.?\s*\d+(?:\s*[-–〜~]\s*\d+)?)*)")
+PAGE = re.compile(r"(\d+)(?:\s*[-–〜~]\s*(\d+))?")
+CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回",
+               "cited_pages_retrieved": "出典ページ"}
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -157,13 +163,28 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    cited_pages = cited_page_set(answer)
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        # 書いたページがすべて検索で取得したページか。出典が無いときは "citation" が落とすので、ここは True
+        "cited_pages_retrieved": cited_pages <= retrieved,
     }
+
+
+def cited_page_set(answer: str) -> set[tuple[int, int]]:
+    """回答に書かれた出典を (回, ページ) の集まりにする。p.51, p.52 や p.51-53 も1ページずつに分ける。"""
+    pages = set()
+    for lecture, tail in CITED_PAGES.findall(answer):
+        for start, end in PAGE.findall(tail):
+            lo, hi = int(start), int(end or start)
+            if hi < lo or hi - lo > 20:  # 逆順や極端な範囲は書いた通りの2ページとして扱う
+                pages |= {(int(lecture), lo), (int(lecture), hi)}
+            else:
+                pages |= {(int(lecture), n) for n in range(lo, hi + 1)}
+    return pages
 
 
 def run_case(agent, case: dict, model) -> dict:
